@@ -1,170 +1,59 @@
+// Generate carousel slide images for a drafted post.
+//
+//   node carousel.js <slug>
+//
+// Uses the slides Claude planned in posts/<slug>/meta.json, your visual rules in
+// config/style.md, and every image in Style-Guide/ as style references.
+// Needs OPENAI_API_KEY. Roughly $1 per 6-slide carousel at high quality.
+
 import 'dotenv/config';
 import OpenAI, { toFile } from 'openai';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { basename, extname } from 'node:path';
-import { uploadMedia } from './upload.js';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
+import { join, extname } from 'node:path';
+import { loadPost, savePost, slidePaths } from './lib/posts.js';
 
+const STYLE_DIR = 'Style-Guide';
+const STYLE_FILE = 'config/style.md';
 const MIME_BY_EXT = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+const IMAGE_MODELS = (process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2,gpt-image-1').split(',');
 
-async function loadRef(filePath) {
-  const buf = readFileSync(filePath);
-  const ext = extname(filePath).toLowerCase();
-  const mime = MIME_BY_EXT[ext] ?? 'image/jpeg';
-  const safeName = basename(filePath).replace(/[^a-zA-Z0-9._-]/g, '_');
-  return await toFile(buf, safeName, { type: mime });
+async function loadStyleRefs() {
+  const files = existsSync(STYLE_DIR)
+    ? readdirSync(STYLE_DIR).filter(f => MIME_BY_EXT[extname(f).toLowerCase()])
+    : [];
+  if (!files.length) {
+    throw new Error(`Put 2-4 images in your own visual style into ${STYLE_DIR}/ first (see ${STYLE_DIR}/README.md).`);
+  }
+  return Promise.all(files.slice(0, 4).map(f => {
+    const ext = extname(f).toLowerCase();
+    const safe = f.replace(/[^a-zA-Z0-9._-]/g, '_');
+    return toFile(readFileSync(join(STYLE_DIR, f)), safe, { type: MIME_BY_EXT[ext] });
+  }));
 }
 
-const openai = new OpenAI();
+function slidePrompt(slide, i, total, styleRules) {
+  return `LINKEDIN CAROUSEL SLIDE ${i + 1} OF ${total}.
+Headline (large, top half of the frame):
+Line 1: "${slide.headline.toUpperCase()}"
+Line 2, inside the highlight block: "${slide.highlight.toUpperCase()}"
+${i > 0 && i < total - 1 ? `Small label in the top-left corner: "${String(i).padStart(2, '0')} / ${String(total - 2).padStart(2, '0')}"\n` : ''}${i === 0 ? 'Small "Swipe →" cue in the bottom-right corner.\n' : ''}
+Illustration below the headline: ${slide.visual}
 
-const STYLE_REFS = [
-  'Style-Guide/thumbnail-3 (4).jpg',
-  'Style-Guide/thumbnail-1 (22).jpg',
-];
+Render all text exactly as written, spelled correctly. Square 1:1 frame, keep everything inside safe margins.
 
-const STYLE_RULES = `
-Visual style — match these exactly:
-- Background: near-black with a subtle blue/grey grid pattern, soft warm orange ambient glow from one corner.
-- Typography: bold uppercase condensed sans-serif headlines (think Anton or Bebas Neue). Some words pure white; the punchline word sits inside a chunky solid yellow rectangular highlight block with black text.
-- Lighting: soft warm orange rim light on objects, dark falloff to edges.
-- Objects: rendered as clean, modern 3D with soft shadows and slight gloss — laptop, phone, dashboard cards, app icons floating.
-- Mascot: a soft 3D rounded-square character, terracotta-orange clay material, with bold black ">" and "<" eyes (closed/squinting). It can hold things or peek into the frame.
-- No real photos of people. No human faces. Mascot only.
-- Aspect ratio: 1:1 square. Composition kept centered with safe margins so nothing critical hits the edges.
-- Mood: confident, modern AI-builder energy — same vibe as a premium YouTube tech thumbnail.
-`;
+Visual style, match the reference images and these rules:
+${styleRules}`;
+}
 
-const TOPIC = '5 Claude Skills I Cant Live Without';
-const FOLDER_SLUG = 'claude-skills';
-
-const slides = [
-  {
-    id: 'slide-1-hook',
-    label: 'Hook',
-    prompt: `INSTAGRAM CAROUSEL SLIDE 1 OF 6 — HOOK.
-Headline composition (top 50% of frame, large):
-Line 1 (white, all-caps): "5 CLAUDE SKILLS"
-Line 2 (black text inside a chunky solid yellow highlight block, all-caps): "I CAN'T LIVE WITHOUT"
-
-Below the headline, a vertical numbered list (1 through 5) rendered as five clean 3D rounded-square tiles stacked or arranged in a tight 2-column grid floating on the dark grid surface, each tile a soft warm-grey or off-white with a tiny different colored accent dot. Each tile shows a number badge (1, 2, 3, 4, 5) and a placeholder word: "HUMANIZER", "DIAGRAM", "REMOTION", "FRONTEND", "PDF" — one per tile. Bold, black text on each tile.
-
-Bottom-right corner: small white "Swipe →" cue.
-
-${STYLE_RULES}`,
-  },
-  {
-    id: 'slide-2-humanizer',
-    label: 'Humanizer',
-    prompt: `INSTAGRAM CAROUSEL SLIDE 2 OF 6 — SKILL #1.
-Top-left small label (white, sans-serif): "01 / 05"
-Headline composition:
-Line 1 (white, all-caps): "MAKE AI WRITING"
-Line 2 (black text inside chunky solid yellow highlight block, all-caps): "SOUND HUMAN"
-
-Below, on the dark grid surface: a clean 3D scene showing a sheet of paper with typed text on it, where some words are highlighted/scrubbed and being "rewritten" — soft glowing ink trails replacing stiff text. Next to the paper, a small 3D rounded-square "skill chip" tile that reads "/humanizer" in clean monospace black text on white.
-The orange clay mascot peeks in from one side, > < eyes, holding a tiny eraser or red pen.
-
-Bottom-center caption (small white text): "Skill: humanizer"
-
-${STYLE_RULES}`,
-  },
-  {
-    id: 'slide-3-diagram',
-    label: 'Diagram',
-    prompt: `INSTAGRAM CAROUSEL SLIDE 3 OF 6 — SKILL #2.
-Top-left small label (white, sans-serif): "02 / 05"
-Headline composition:
-Line 1 (white, all-caps): "ARCHITECTURE DIAGRAMS"
-Line 2 (black text inside chunky solid yellow highlight block, all-caps): "IN ONE PROMPT"
-
-Below, on the dark grid surface: a clean 3D rendered architecture flow diagram floating in mid-air — three or four rounded-rectangle nodes connected by glowing orange directional arrows, with small icons inside each node (database cylinder, gear, cloud, screen). Soft shadows beneath.
-Next to the diagram, a small 3D "skill chip" tile reading "/diagram" in monospace black text on white.
-
-Bottom-center caption (small white text): "Skill: architecture-diagram-creator"
-
-${STYLE_RULES}`,
-  },
-  {
-    id: 'slide-4-remotion',
-    label: 'Remotion',
-    prompt: `INSTAGRAM CAROUSEL SLIDE 4 OF 6 — SKILL #3.
-Top-left small label (white, sans-serif): "03 / 05"
-Headline composition:
-Line 1 (white, all-caps): "MAKE VIDEOS"
-Line 2 (black text inside chunky solid yellow highlight block, all-caps): "WITH CODE"
-
-Below, on the dark grid surface: a clean 3D scene of a film clapperboard merged with a code editor — a stylized monitor showing JSX code with timeline scrubber bars at the bottom, and a glowing orange play button overlay. A small filmstrip curl floats nearby.
-Next to it, a small 3D "skill chip" tile reading "/remotion" in monospace black text on white.
-
-Bottom-center caption (small white text): "Skill: Remotion video-as-code"
-
-${STYLE_RULES}`,
-  },
-  {
-    id: 'slide-5-frontend',
-    label: 'Frontend Design',
-    prompt: `INSTAGRAM CAROUSEL SLIDE 5 OF 6 — SKILL #4.
-Top-left small label (white, sans-serif): "04 / 05"
-Headline composition:
-Line 1 (white, all-caps): "PRODUCTION UI"
-Line 2 (black text inside chunky solid yellow highlight block, all-caps): "IN ONE SHOT"
-
-Below, on the dark grid surface: a clean 3D scene with a tilted laptop showing a sleek modern web app hero section (big heading, gradient buttons, a card grid). Floating beside the laptop, a smaller phone showing the responsive version of the same UI. Soft warm glow.
-Next to the devices, a small 3D "skill chip" tile reading "/frontend-design" in monospace black text on white.
-
-Bottom-center caption (small white text): "Skill: frontend-design"
-
-${STYLE_RULES}`,
-  },
-  {
-    id: 'slide-6-pdf-cta',
-    label: 'PDF + CTA',
-    prompt: `INSTAGRAM CAROUSEL SLIDE 6 OF 6 — SKILL #5 + CTA.
-Top-left small label (white, sans-serif): "05 / 05"
-Headline composition:
-Line 1 (white, all-caps): "READ, WRITE, MERGE"
-Line 2 (black text inside chunky solid yellow highlight block, all-caps): "ANY PDF"
-
-Center: a clean 3D scene of two PDF documents tilted toward the viewer, one being merged into the other with soft glowing seam lines. A small 3D "skill chip" tile reading "/pdf" in monospace black text on white floats nearby.
-
-Below the visual, smaller clean white text (sentence case, not all caps): "Comment 'SKILLS' for my full Claude Code setup"
-The orange clay mascot stands at bottom-right pointing forward enthusiastically, both arms raised, > < eyes, surrounded by a soft warm orange glow.
-
-${STYLE_RULES}`,
-  },
-];
-
-async function generateSlide(slide, refFiles) {
-  const candidates = ['gpt-image-2', 'gpt-image-1'];
+async function generate(openai, prompt, refs) {
   let lastError;
-  for (const model of candidates) {
+  for (const model of IMAGE_MODELS) {
     try {
-      console.log(`[${slide.id}] Generating with ${model}...`);
-      const result = await openai.images.edit({
-        model,
-        image: refFiles,
-        prompt: slide.prompt,
-        size: '1024x1024',
-        quality: 'high',
-        n: 1,
-      });
-      const b64 = result.data[0].b64_json;
-      const localPath = `./output/${slide.id}.png`;
-      writeFileSync(localPath, Buffer.from(b64, 'base64'));
-      console.log(`[${slide.id}] Saved local. Uploading to Cloudinary...`);
-      const dateSlug = new Date().toISOString().slice(0, 10);
-      const upload = await uploadMedia(localPath, {
-        folder: `carousel/${FOLDER_SLUG}/${dateSlug}`,
-        publicId: slide.id,
-        tags: ['carousel', 'instagram', FOLDER_SLUG, slide.label.toLowerCase()],
-      });
-      return { ...upload, model, label: slide.label };
+      const result = await openai.images.edit({ model, image: refs, prompt, size: '1024x1024', quality: 'high', n: 1 });
+      return Buffer.from(result.data[0].b64_json, 'base64');
     } catch (e) {
       lastError = e;
-      const isModelMissing = /not.*found|invalid.*model|does not exist|model.*available|unknown.*model/i.test(e.message);
-      if (model === candidates[0] && isModelMissing) {
-        console.log(`[${slide.id}] ${model} unavailable, falling back...`);
-        continue;
-      }
+      if (e?.status === 404 || /model.*(not found|does not exist|invalid|unknown|not available)/i.test(e.message)) continue;
       throw e;
     }
   }
@@ -172,24 +61,28 @@ async function generateSlide(slide, refFiles) {
 }
 
 async function main() {
-  mkdirSync('./output', { recursive: true });
-  console.log('Loading style reference images...');
-  const refFiles = await Promise.all(STYLE_REFS.map(loadRef));
+  const slug = process.argv[2];
+  if (!slug) { console.error('Usage: node carousel.js <slug>'); process.exit(1); }
+  if (!process.env.OPENAI_API_KEY) { console.error('Missing OPENAI_API_KEY in .env'); process.exit(1); }
 
-  const results = [];
-  for (const slide of slides) {
-    try {
-      const r = await generateSlide(slide, refFiles);
-      results.push({ slide: slide.id, label: r.label, url: r.url, model: r.model });
-      console.log(`[${slide.id}] DONE — ${r.url}`);
-    } catch (e) {
-      console.error(`[${slide.id}] FAILED: ${e.message}`);
-      results.push({ slide: slide.id, error: e.message });
-    }
+  const post = loadPost(slug);
+  if (!post.slides?.length) {
+    throw new Error(`${slug} has no slides planned. Draft it with --carousel: npm run draft -- "${post.topic}" --carousel`);
   }
+  const styleRules = existsSync(STYLE_FILE) ? readFileSync(STYLE_FILE, 'utf8').trim() : '';
+  const refs = await loadStyleRefs();
+  const openai = new OpenAI();
+  const paths = slidePaths(post);
+  mkdirSync(join(post.dir, 'slides'), { recursive: true });
 
-  console.log('\n=== Carousel Results ===');
-  console.log(JSON.stringify(results, null, 2));
+  for (const [i, slide] of post.slides.entries()) {
+    process.stdout.write(`Slide ${i + 1}/${post.slides.length}: ${slide.headline} ... `);
+    const png = await generate(openai, slidePrompt(slide, i, post.slides.length, styleRules), refs);
+    writeFileSync(paths[i], png);
+    console.log(`saved ${paths[i]}`);
+  }
+  savePost({ ...post, slidesGeneratedAt: new Date().toISOString() });
+  console.log(`\nCheck the images in ${join(post.dir, 'slides')}/ before you approve. Re-run to regenerate.`);
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+main().catch(e => { console.error(e.message); process.exit(1); });
