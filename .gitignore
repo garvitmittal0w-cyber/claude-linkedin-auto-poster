@@ -3,7 +3,14 @@ node_modules/
 *.log
 .DS_Store
 
-# Generated outputs (canonical copies live on Cloudinary)
+# Your drafts, voice and brand assets stay local (this repo is public)
+posts/
+config/voice.md
+config/topics.md
+Style-Guide/*
+!Style-Guide/README.md
+
+# Generated outputs
 output/
 tmp/
 

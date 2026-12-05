@@ -1,94 +1,75 @@
-# claude-linkedin-auto-poster
+# linkedin-auto-poster
 
-End-to-end pipeline that turns a topic + a few brand reference images into a 6-slide on-brand carousel and schedules it to LinkedIn as a native swipeable document post.
+Claude drafts LinkedIn posts in your voice. You review and approve them. Buffer publishes them to LinkedIn on your schedule.
 
-Built around: **OpenAI gpt-image-2** for slide generation, **Cloudinary** for media storage and delivery, **pdf-lib** for stitching the carousel into a PDF, and **Buffer's GraphQL API** for scheduling.
-
-## How it works
-
-```mermaid
-flowchart TD
-    A[Topic + Style Reference Images] --> B[carousel.js<br/>OpenAI gpt-image-2 edits API]
-    B -->|PNG per slide| C[Cloudinary<br/>image/upload<br/>generated/images/YYYY-MM/]
-    B -->|local PNG copies| D[output/]
-
-    D --> E[schedule-linkedin-post.js<br/>pdf-lib stitches PDF]
-    E -->|carousel.pdf| F[Cloudinary<br/>raw/upload<br/>carousel/...]
-    F -->|publicly served PDF URL| G[Buffer GraphQL<br/>createPost mutation<br/>assets.documents]
-    G --> H[LinkedIn<br/>Native document carousel<br/>Scheduled to dueAt]
-
-    subgraph Browse
-        C -.-> I[gallery.js<br/>Local Express server<br/>localhost:3000]
-        F -.-> I
-    end
-
-    style A fill:#1a1a1a,stroke:#666,color:#fff
-    style H fill:#0a66c2,stroke:#0a66c2,color:#fff
-    style B fill:#10a37f,stroke:#10a37f,color:#fff
-    style C fill:#3448c5,stroke:#3448c5,color:#fff
-    style F fill:#3448c5,stroke:#3448c5,color:#fff
-    style G fill:#168eea,stroke:#168eea,color:#fff
+```
+topic or notes ──> draft.js (Claude) ──> posts/<slug>/post.md   status: draft
+                                               │  you edit, then approve
+                                               ▼
+                         carousel.js (optional, OpenAI images) ──> slides/*.png
+                                               │
+                                               ▼
+                   publish.js ──> Buffer API ──> LinkedIn        status: scheduled
 ```
 
-## Project layout
+Nothing reaches LinkedIn until you approve it. Posting goes through Buffer's official API, not browser automation or scraping, so it doesn't put your LinkedIn account at risk the way bots do.
+
+## Setup (about 10 minutes)
+
+```bash
+npm install
+npm run setup          # creates .env, config/voice.md, config/topics.md
+```
+
+1. **Claude**: run `ant auth login` (or put an `ANTHROPIC_API_KEY` from https://console.anthropic.com in `.env`).
+2. **Buffer**: create a free account at https://buffer.com, connect your LinkedIn profile, and set posting times under *Settings → Posting schedule*. Create an API token at https://publish.buffer.com/settings/api and put it in `.env` as `BUFFER_API_TOKEN`.
+3. Run `npm run buffer-setup` and copy your LinkedIn channel id into `.env` as `LINKEDIN_CHANNEL_ID`.
+4. **Your voice**: fill in `config/voice.md`, and paste 2 or 3 of your own past posts into it. This file matters more than anything else for draft quality.
+5. **Topics** (optional): list topics in `config/topics.md`, one per line starting with `- `.
+
+Carousels need two more things: `OPENAI_API_KEY` for the slide images, and Cloudinary keys to host the PDF. In Cloudinary, turn on **"Allow delivery of PDF and ZIP files"** at https://console.cloudinary.com/settings/security. Also put 2 to 4 images in your own style in `Style-Guide/` and describe the look in `config/style.md`.
+
+## Weekly routine
+
+```bash
+npm run draft -- --batch 3                 # draft the next 3 topics from config/topics.md
+npm run draft -- "Why I quit estimating in story points"
+npm run draft -- "My 5 favourite dev tools" --carousel
+npm run draft -- "Launch recap" --notes notes.txt   # Claude works from your raw notes
+
+npm run queue                              # see every post and its status
+npm run queue -- show <slug>
+#   edit posts/<slug>/post.md by hand if you want
+npm run queue -- approve <slug>                    # next free Buffer slot
+npm run queue -- approve <slug> 2026-12-09T09:00   # or a specific time
+npm run queue -- reject <slug>
+
+npm run carousel -- <slug>                 # carousel posts only, about $1 each
+npm run publish -- --dry-run               # see what would be sent
+npm run publish                            # send every approved post to Buffer
+```
+
+Drafts that contain a placeholder such as `[your result here]` can't be approved until you fill it in. Claude is told never to invent facts about you and leaves these gaps instead.
+
+`posts/`, `config/voice.md`, `config/topics.md` and your `Style-Guide/` images are git-ignored, because this repo is public.
+
+## Files
 
 | File | Purpose |
 |---|---|
-| `client.js` | Cloudinary SDK config, loaded by every other script |
-| `upload.js` | Generic media upload helper + CLI: `node upload.js <file> [tags...]` |
-| `list.js` | List Cloudinary media + CLI: `node list.js --video --tag pool-render` |
-| `gallery.js` | Tiny Express server with a thumbnail grid + drag-drop upload (`npm run gallery`) |
-| `carousel.js` | Generates a 6-slide carousel via OpenAI `gpt-image-2` (image edits with style refs), uploads each slide to Cloudinary |
-| `schedule-linkedin-post.js` | Stitches slides into a PDF, uploads it as a raw asset, and schedules a native LinkedIn document carousel via Buffer's GraphQL API |
-| `Style-Guide/` | Brand reference images fed into `gpt-image-2` so generations match the visual identity |
+| `draft.js` | Writes the caption (and a slide plan for carousels) with Claude, from a topic or notes |
+| `queue.js` | Lists, shows, approves and rejects posts |
+| `carousel.js` | Generates slide images for a carousel post with OpenAI image models |
+| `publish.js` | Builds the carousel PDF if needed and schedules approved posts through Buffer |
+| `buffer-setup.js` | Checks your Buffer token and finds your LinkedIn channel id (`--schema` prints Buffer's post fields) |
+| `lib/` | Post storage and the Buffer client |
+| `upload.js`, `list.js`, `gallery.js` | Optional Cloudinary helpers and a local media gallery (`npm run gallery`) |
 
-## Setup
+## Costs
 
-```bash
-git clone https://github.com/brendanjowett/claude-linkedin-auto-poster.git
-cd claude-linkedin-auto-poster
-npm install
-cp .env.example .env
-```
-
-Then fill in `.env`:
-
-| Variable | Where to get it |
-|---|---|
-| `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` | https://console.cloudinary.com/console |
-| `OPENAI_API_KEY` | https://platform.openai.com/api-keys |
-| `BUFFER_API_TOKEN` | https://publish.buffer.com/settings/api |
-| `LINKEDIN_CHANNEL_ID` | Run a Buffer `channels` GraphQL query (or copy from a published Buffer post URL) |
-
-**One Cloudinary setting to flip:** at https://console.cloudinary.com/settings/security, enable **"Allow delivery of PDF and ZIP files"** — without this, Buffer can't fetch the carousel PDF.
-
-## Usage
-
-### Generate a carousel
-```bash
-node carousel.js
-```
-Edit the `TOPIC`, `FOLDER_SLUG`, `STYLE_REFS`, and `slides[]` array at the top of `carousel.js` for each new post. Generates 6 high-quality 1024×1024 slides (~$1 in OpenAI cost), uploads to Cloudinary under `carousel/{folder-slug}/{date}/`, and saves local copies to `output/`.
-
-### Schedule the carousel to LinkedIn
-```bash
-node schedule-linkedin-post.js
-```
-Reads the slides from `output/`, stitches them into a single PDF, uploads as raw to Cloudinary, then fires the Buffer `createPost` mutation with the PDF as a document asset. The result is a native LinkedIn document carousel scheduled at `DUE_AT`.
-
-Edit the constants at the top of the file (`POST_TEXT`, `DOC_TITLE`, `THUMBNAIL_URL`, `DUE_AT`) for each post.
-
-### Browse your media
-```bash
-npm run gallery
-```
-Opens `http://localhost:3000` with a thumbnail grid filtered by tag, plus drag-drop uploads.
-
-## Notes
-
-- **Native LinkedIn carousels via API:** Buffer's GraphQL API exposes `assets.documents` on `CreatePostInput`, which posts a true swipeable document carousel — *not* a multi-image post. The PDF is the canonical carousel format on LinkedIn.
-- **First-comment auto-posting** (the standard "link in comments" trick) requires a paid Buffer plan. On the free plan, drop the link manually when the post publishes.
-- **Cloudinary PDF gotcha:** uploading PDFs as `resource_type: 'image'` makes them subject to Cloudinary's PDF/ZIP delivery security setting. This pipeline uses `resource_type: 'raw'` instead, which serves the PDF cleanly with `Content-Type: application/pdf` once the security toggle is enabled.
+- Claude: a few cents per draft.
+- Buffer: the free plan covers a LinkedIn channel with a limited number of queued posts; check buffer.com/pricing.
+- Carousels: about $1 of OpenAI image generation per 6 slides, plus Cloudinary's free tier.
 
 ## License
 
